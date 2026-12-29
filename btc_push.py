@@ -12356,7 +12356,8 @@ def collect_report_payload(state, require_usable_signal_data=False):
     }
     try:
         payload["public_history"] = market_observations.collect(
-            assets.current().asset_id, market_history.history_path(STATE_FILE))
+            assets.current().asset_id, market_history.history_path(STATE_FILE),
+            derivative_bars=payload["derivative_bars"] if assets.current().equity else raw_signal_bars)
     except Exception as exc:
         payload["public_history"] = {"history": {"status": "unavailable", "reason": type(exc).__name__,
                                                 "rows": [], "values": {}}}

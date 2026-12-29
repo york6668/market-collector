@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 import seller_exhaustion
 
 from market_history import DAY, HOUR, WINDOW_SUM, HistoryStore, flow_summary, history_path
-from market_sources import BYBIT_WS, provenance
+from market_sources import BYBIT_WS, FUTURES, provenance
 
 WINDOWS = (1, 7, 14)
 LIQUIDATION_AMOUNTS = ("long_quantity", "short_quantity", "long_estimated_notional", "short_estimated_notional")
@@ -65,7 +65,37 @@ def derived_values(series, rows, now_ms):
     return {}
 
 
-def collect(asset, path=None, now_ms=None):
+def _complete_futures_hour(rows, bars, symbol, now_ms):
+    """Use the report's observed close while the history worker is between pulls."""
+    end = now_ms // HOUR * HOUR
+    if not isinstance(bars, list) or (rows and rows[-1]["observed_ms"] >= end - 1):
+        return rows
+    current = [b for b in bars if isinstance(b, dict) and b.get("open_time") == end - HOUR]
+    if len(current) != 1:
+        return rows
+    bar = current[0]
+    received = bar.get("retrieved_at_ms")
+    if (bar.get("symbol") != symbol or bar.get("interval") != "1h" or bar.get("endpoint_url") != FUTURES
+            or type(bar.get("open_time")) is not int or type(bar.get("close_time")) is not int
+            or bar["close_time"] != end - 1 or type(received) is not int or not end <= received <= now_ms):
+        return rows
+    # Only the public contract candle can extend this series. Never copy
+    # stock prices, open interest fields or a report's publication clock.
+    keys = ("open", "high", "low", "close", "volume", "quote_volume")
+    values = {k: bar.get(k) for k in keys}
+    values["taker_buy_quote"] = bar.get("taker_buy_quote_volume")
+    if not all(type(x) in (int, float) and 0 <= x < math.inf for x in values.values()):
+        return rows
+    if (not 0 < values["low"] <= min(values["open"], values["close"])
+            or max(values["open"], values["close"]) > values["high"]
+            or values["taker_buy_quote"] > values["quote_volume"]):
+        return rows
+    return [*rows, {**values, "open_time": end - HOUR, "close_time": end - 1, "observed_ms": end - 1,
+                    "retrieved_at_ms": received,
+                    "provenance": provenance(FUTURES, "USDT", interval_ms=HOUR, collected_by="report_klines")}]
+
+
+def collect(asset, path=None, now_ms=None, *, derivative_bars=None):
     now_ms = int(time.time() * 1000 if now_ms is None else now_ms)
     path = path or history_path()
     symbol = {"BTC": "BTCUSDT", "QQQ": "QQQUSDT", "VOO": "SPYUSDT"}[asset]
@@ -83,6 +113,8 @@ def collect(asset, path=None, now_ms=None):
         for name, series, instrument in ([('spot_cvd_long', 'spot_1h', 'BTCUSDT')] if asset == 'BTC' else []) + [
                 ('derivative_cvd_long', 'futures_1h', symbol)]:
             rows = get(series, instrument)
+            if series == "futures_1h":
+                rows = _complete_futures_hour(rows, derivative_bars, instrument, now_ms)
             item = _record(series, instrument, rows, "USDT", target=asset,
                            relation=relation if series == 'futures_1h' else 'direct')
             item.update(flow_summary(rows, now_ms))

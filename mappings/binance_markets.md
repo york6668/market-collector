@@ -55,6 +55,7 @@ VOO 支撑、阻力、趋势、量价与锚点只用 `EQ_VOO`。SPY 的基差仅
 - SQLite 默认在主 `STATE_FILE` 旁的 `.market.sqlite3`，`MARKET_HISTORY_DB` 可覆盖。JSON 保留运行状态和短缓存；SQLite 不随 240 条快照或侧车清理删除。观测保存源时间、采集时间、身份、单位、周期和来源；相同内容幂等，修订保留旧版本。
 - `known_ms` 是实际取得该版本的时间。历史回填和修订不能在回放中提前出现；CFTC 星期二是持仓观察日，不是发布时间。缺少精确发布时刻时，最早可知时间保守使用首次采集时刻，不伪造星期五固定发布成功。
 - Binance 现货/合约 K 线补 180 天，官方月度文件加 REST；近期三天每小时重查，旧缺口轮换重查，不让空历史阻塞新数据。2025 年后的现货档案微秒转换为毫秒。只使用闭合线，CVD = `2*taker_buy_quote - quote_volume`，单位 USDT；1/7/14 日有缺桶则净额为 null。累计曲线注明起点，遇缺口重新起算，原 `cvd_pct` 仍是净主动成交占比。
+- 小时附件只可用本次简报已取得的同一合约小时线补足历史库尚缺的最后一个闭合小时。核 [币安合约 K 线字段](https://github.com/binance/binance-public-data#futures)、交易对、端点、成交额、开闭时刻和实际取得时间。原始行记录 `provenance.collected_by=report_klines`，VOO 的 SPYUSDT 仍标记为代理。只影响当次附件，既有历史、其他时段及其他数据源保持原样。
 - OI 使用 `/futures/data/openInterestHist` 最近约一个月实际窗口，小时样本分段请求避免 500 条截断，并复查可取窗口修复缺口；过期历史只靠本地积累。数量和 USDT 名义值分列，名义值变化不是方向性资金流。
 - DefiLlama `stablecoincharts/all` 仅取 `totalCirculating.peggedUSD` 为美元锚定稳定币供应量；`totalCirculatingUSD.peggedUSD` 另存为按市价折算的市值。1/7/14 日差使用供应量，脱锚不视为净发行，也不命名为交易所净流入。
 - VOO 使用 Cboe VIX CSV；QQQ 使用 FRED `fredgraph.csv?id=VXNCLS`。保留实际日期与指数点单位，变化使用前 5/10 个有效交易日观测，非自然日。
