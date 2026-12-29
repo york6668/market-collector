@@ -9,9 +9,16 @@ from html.parser import HTMLParser
 
 ENDPOINT = "https://bitbo.io/treasuries/us-etfs/"
 VENUE = "Bitbo"
-FUNDS = tuple(sorted("IBIT FBTC GBTC BTC BITB ARKB HODL MSBT BRRR EZBC BTCO BTCW".split()))
+FUNDS = tuple(sorted("IBIT FBTC GBTC BTC BITB TBIT HODL MSBT BRRR EZBC BTCO BTCW".split()))
+PREVIOUS_FUNDS = tuple(sorted("ARKB" if symbol == "TBIT" else symbol for symbol in FUNDS))
+FUND_SYMBOLS = frozenset(FUNDS) | {"ARKB"}
 EXCLUDED = {"BITA", "DEFI"}
 FLOW_FIELDS = tuple("flow_1d_usd flow_5d_usd flow_30d_usd flow_1d_assets_pct flow_5d_assets_pct flow_30d_assets_pct".split())
+
+
+def valid_scope(scope):
+    """One label per fund. Keep the original ARKB or TBIT in source observations."""
+    return scope == list(FUNDS) or scope == list(PREVIOUS_FUNDS)
 
 
 def is_holdings_source(record):
@@ -20,14 +27,14 @@ def is_holdings_source(record):
 
 def validate_holdings(scope, rows, total):
     """Require the complete agreed fund scope, including genuine zero holdings."""
-    if scope != list(FUNDS) or not isinstance(rows, list) or len(rows) != len(FUNDS):
+    if not valid_scope(scope) or not isinstance(rows, list) or len(rows) != len(FUNDS):
         raise ValueError("holdings_scope_gap")
     seen, amounts = set(), []
     for row in rows:
         if not isinstance(row, dict):
             raise ValueError("invalid_fund_row")
         symbol, amount = row.get("symbol"), row.get("holdings_btc")
-        if not isinstance(symbol, str) or symbol not in FUNDS or symbol in seen:
+        if not isinstance(symbol, str) or symbol not in scope or symbol in seen:
             raise ValueError("holdings_scope_gap")
         if type(amount) not in (int, float) or not math.isfinite(amount) or amount < 0:
             raise ValueError("invalid_fund_holdings")
@@ -103,7 +110,7 @@ def parse_page(text):
         if not isinstance(item, dict):
             raise ValueError("invalid_fund_row")
         symbol, amount = item.get("symbol"), item.get("btc")
-        if not isinstance(symbol, str) or symbol not in set(FUNDS) | EXCLUDED:
+        if not isinstance(symbol, str) or symbol not in FUND_SYMBOLS | EXCLUDED:
             raise ValueError("unknown_fund")
         if symbol in seen:
             raise ValueError("duplicate_fund")
@@ -112,9 +119,10 @@ def parse_page(text):
             raise ValueError("invalid_fund_holdings")
         if not math.isfinite(float(amount)):
             raise ValueError("invalid_fund_holdings")
-        if symbol in FUNDS:
+        if symbol in FUND_SYMBOLS:
             holdings[symbol] = amount
-    if set(holdings) != set(FUNDS):
+    scope = sorted(holdings)
+    if not valid_scope(scope):
         raise ValueError("missing_fund")
     if not page.dates:
         raise ValueError("missing_holdings_date")
@@ -125,9 +133,9 @@ def parse_page(text):
     if len(dates) != 1:
         raise ValueError("conflicting_holdings_dates")
     result = {"holdings_btc": float(sum(holdings.values(), Decimal(0))),
-              "source_date": dates.pop(), "holdings_scope": list(FUNDS),
+              "source_date": dates.pop(), "holdings_scope": scope,
               "holdings_rows": [{"symbol": symbol, "holdings_btc": float(holdings[symbol])}
-                                for symbol in FUNDS]}
+                                for symbol in scope]}
     validate_holdings(result["holdings_scope"], result["holdings_rows"], result["holdings_btc"])
     return result
 
@@ -139,7 +147,7 @@ def seven_day_basis(state, source_date, now):
         record = (snap.get("public") or {}).get("etf") or {}
         value = record.get("value") or {}
         if (not is_holdings_source(record)
-                or record.get("holdings_scope") != list(FUNDS)
+                or not valid_scope(record.get("holdings_scope"))
                 or record.get("status") not in ("ok", "partial")
                 or any(record.get(key) for key in ("stale", "source_stale", "snapshot_used"))
                 or (value.get("source_date") or {}).get("holdings") != target_day):

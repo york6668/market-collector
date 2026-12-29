@@ -1079,10 +1079,10 @@ def _etf_flow_problems(ds, source, generated):
     problems = []
     if ds.get("units") != {"flow": "USD", "holdings": "BTC"}:
         problems.append("etf_unit_mismatch")
-    if ds.get("flow_scope") != list(btc_etf.FUNDS):
-        problems.append("flow_fund_scope_gap")
     if not isinstance(rows, list) or not rows or any(not isinstance(row, dict) for row in rows):
         return problems + ["invalid_flow_rows"]
+    if ds.get("flow_scope") != btc_etf_flow.flow_scope(rows):
+        problems.append("flow_fund_scope_gap")
     day = dates.get("flow_1d")
     try:
         order = [btc_etf_flow.source_day(row.get("date")).isoformat() for row in rows]

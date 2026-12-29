@@ -13,9 +13,9 @@
 | JSON 字段 | 映射与条件 |
 |---|---|
 | `success`、`asset`、`unit` | 必须分别是 `true`、`BTC`、`million_usd` |
-| `tickers[].ticker` | 唯一，必须为约定 12 只基金加 `TOTAL`；排除 DEFI 等其他产品，范围变化先降级 |
+| `tickers[].ticker` | 代码唯一，须包含完整的 12 只基金和一个 `TOTAL`。按[21Shares 更名公告](https://cdn.21shares.com/uploads/product_documents/8-K/TBIT_8-K-Dec26.pdf#page=2)，ARKB 和 TBIT 是同一产品的两种代码，表头可同时列出。其他范围变化降级 |
 | `dates[]`、`data` 日期键 | ISO 交易日期，唯一、有序且两处集合一致；最大日期为来源截至日，不用抓取时刻代替 |
-| `data[date][ticker]` | 单位百万 USD，使用十进制乘 1,000,000 得到 `history[].perEtfUsd`；缺键、null、布尔、字符串均不是零 |
+| `data[date][ticker]` | 单位百万 USD，使用十进制乘 1,000,000 得到 `history[].perEtfUsd`；日期行只能使用表头代码。保留原始两列，只有两列皆为数值且相等时才按同一只基金计一次。单列时保留原名。缺基金、两列冲突、null、布尔、字符串均使涉及的窗口不可用 |
 | `data[date].TOTAL` | 同样换算为 USD，保留发布汇总为 `history[].totalNetInflow`；有限、有符号，真实零有效 |
 | 逐基金之和与 `TOTAL` | 每日 12 只基金全部齐备。近期 Farside 行以 0.1 百万美元公布，早期行可到 0.001 百万美元；每项与总计独立舍入，最大误差为 13 个数各半个公布单位。含千美元精度的行按 1,000 USD 单位校验，其余按 100,000 USD 单位；低于已核实千美元精度时降级，不改变 TFTC 的微美元容差 |
 | 最近 1/5/30 个交易日 | 分别按已核实 NYSE 日历复算 USD 总额；缺日或每日基金不完整则对应窗口为空，不采用接口其他页面的日历日汇总 |

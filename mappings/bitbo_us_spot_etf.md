@@ -4,7 +4,7 @@
 
 匿名 GET [US ETFs](https://bitbo.io/treasuries/us-etfs/)，无账户、API Key 或付费依赖。页面列出基金持有的 BTC 数量；这不是美元净流入，也不是基金净资产。`Value Today` 使用当前 BTC 价格计算市值，不能替代基金 NAV 或 AUM。
 
-约定基金范围是 IBIT、FBTC、GBTC、BTC、BITB、ARKB、HODL、MSBT、BRRR、EZBC、BTCO、BTCW。BITA 属于不同产品范围，DEFI 不在有效现货持仓范围，均不汇总。范围调整需要重新核对产品定义与来源，不能自动把未知基金加入汇总。
+约定基金范围是 IBIT、FBTC、GBTC、BTC、BITB、TBIT、HODL、MSBT、BRRR、EZBC、BTCO、BTCW。[21Shares 更名公告](https://cdn.21shares.com/uploads/product_documents/8-K/TBIT_8-K-Dec26.pdf#page=2)确认 ARKB 与 TBIT 对应同一基金。按页面原符号记录，各次快照只能含其中一个。比较 7D 时分别验证两份完整的 12 基金记录，允许该基金在两天间更名。BITA 属于不同产品范围，DEFI 不在有效现货持仓范围，均不汇总。范围调整需要重新核对产品定义与来源，不能自动把未知基金加入汇总。
 
 ## 字段映射与覆盖
 

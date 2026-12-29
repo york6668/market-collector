@@ -42,6 +42,8 @@ ETF 当前匿名持仓使用 `Bitbo + bitbo.io + /treasuries/us-etfs/`，沿用 
 
 匿名美元流量使用 `TFTC + www.tftc.io + /bitcoin-etf-flows/data.json`，来源标识为 `public_etf_history`，窗口字段必须引用此来源。1D/5D/30D 分别重算 1/5/30 个已确认 NYSE 交易日，每日恰好 12 只基金、数值有限、逐基金之和与总量一致；真正的零有效，null 不补零，缺日/未完整公布不能跳过或回退旧日。`source_dates` 保留实际公布交易日，不能使用 Bitbo 持仓日期；两者可不同且独立降级。缺持仓时可仅保留 TFTC source 和流量，缺长窗口时对应值为 null。TFTC 不能证明持仓或 NAV/AUM 比例；旧 SoSoValue 附件继续按原契约验证。完整映射和公布延迟见 [TFTC mapping](../mappings/tftc_us_spot_etf_flow.md)。
 
+ARKB 和 TBIT 指向同一只基金。持仓范围按每次原始快照保存。美元流量按逐日原始代码和数值举证，`flow_scope` 表示截至日的 12 只基金。只有 [CoinBoss](../mappings/coinboss_us_spot_etf_flow.md) 可同时发布该基金两列，此时两项必须均为有效且相等的金额，计入 12 只基金中的 TBIT 一次。冲突、缺失和未知基金均不能通过校验。
+
 ETF 采集记录的 `flow_1d_source=current|history` 指明日流量实际取值接口，真实零仍属于 current；`current_retrieved_at` 与 `history_retrieved_at` 分别记录响应完成时间。证据 `field_sources.flow_1d_usd` 和该字段的 source_dates 跟随实际来源，历史回退值还须等于历史末样本。旧记录缺少此标记时保持来源未知并产生 `daily_flow_source_unknown`，不得根据数值或日期猜测来源。
 
 `market_current` 保存当前报价，`market_cap` 保存市值，`fear_greed` 保存 Alternative.me 时间戳及历史，均与上一完整小时数据分开。CoinGecko 旧适配器未保留源时间，因此市值源时间为 null 并降级；不得使用 `current_quote_at_ms` 代替。宏观、ETF、稳定币与 Funding 原始序列统一放在采集 record 的 `value.history`，便于状态历史定点瘦身。

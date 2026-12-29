@@ -12,7 +12,7 @@
 | `updatedThrough` | 最新公布交易日；必须与 `days` 最大日期一致 |
 | `days[].date` | 严格 ISO 日期；日期唯一、有序，最新不完整日不能退回旧日 |
 | `days[].netFlowUsd` | `history[].totalNetInflow`，有限有符号 USD 数值；真实零有效 |
-| `days[].perEtfUsd` | 必须包含且仅包含 IBIT、FBTC、GBTC、BTC、BITB、ARKB、HODL、MSBT、BRRR、EZBC、BTCO、BTCW；null、缺基金或非法数值不是零 |
+| `days[].perEtfUsd` | 必须包含且仅包含 IBIT、FBTC、GBTC、BTC、BITB、TBIT、HODL、MSBT、BRRR、EZBC、BTCO、BTCW。依据[21Shares 更名公告](https://cdn.21shares.com/uploads/product_documents/8-K/TBIT_8-K-Dec26.pdf#page=2)，逐日允许 ARKB 代替 TBIT 并保留原始键，不接受两列同时出现。null、缺基金或非法数值不能补零 |
 | 同日逐基金之和 | 与总量复算；容差仅覆盖 JSON 浮点求和残差（相对 1e-12、绝对 1e-6 USD） |
 | 最近 1/5/30 个交易日 | 独立复算 `flow_1d_usd` / `flow_5d_usd` / `flow_30d_usd`；日期与现有 NYSE 已公布日历连续一致，每日逐基金完整；缺任何一天则对应窗口为空 |
 

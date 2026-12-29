@@ -5,7 +5,7 @@ import re
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 
-from btc_etf import FUNDS
+from btc_etf import FUNDS, FUND_SYMBOLS, PREVIOUS_FUNDS, valid_scope
 
 ENDPOINT = "https://www.tftc.io/bitcoin-etf-flows/data.json"
 PAGE = "https://www.tftc.io/bitcoin-etf-flows"
@@ -61,13 +61,28 @@ def _reject_constant(_):
     raise ValueError("nonfinite_flow_json")
 
 
+def flow_scope(rows):
+    """Keep history untouched. Describe the 12 funds in the latest observation."""
+    funds = rows[-1].get("perEtfUsd") if rows else None
+    if isinstance(funds, dict) and "ARKB" in funds and "TBIT" not in funds:
+        return list(PREVIOUS_FUNDS)
+    return list(FUNDS)
+
+
 def row_problem(row, venue=VENUE):
     funds = row.get("perEtfUsd")
-    if not isinstance(funds, dict) or sorted(funds) != list(FUNDS):
+    if not isinstance(funds, dict) or any(not isinstance(k, str) for k in funds):
+        return "flow_fund_scope_gap"
+    dual = venue == COINBOSS_VENUE and funds.keys() == FUND_SYMBOLS
+    if not dual and not valid_scope(sorted(funds)):
         return "flow_fund_scope_gap"
     total = row.get("totalNetInflow")
     if not _number(total) or not all(_number(v) for v in funds.values()):
         return "invalid_flow_number"
+    if dual:
+        if funds["ARKB"] != funds["TBIT"]:
+            return "flow_fund_alias_conflict"
+        funds = {k: v for k, v in funds.items() if k != "ARKB"}
     try:
         summed = math.fsum(funds.values())
     except OverflowError:
@@ -139,7 +154,7 @@ def _parsed(rows, end, venue):
         amounts[f"flow_{count}d_usd"] = amount
         quality[f"{count}d"] = {"status": "ok" if reason is None else "unavailable", "reason": reason,
                                  "expected_count": count, "end_date": end}
-    return {"history": rows, "source_date": end, "flow_scope": list(FUNDS),
+    return {"history": rows, "source_date": end, "flow_scope": flow_scope(rows),
             "values": amounts, "window_quality": quality}
 
 
@@ -179,9 +194,15 @@ def parse_coinboss_json(text):
     if order != sorted(set(order)) or set(daily) != set(order):
         raise ValueError("invalid_flow_day_order")
     tickers = data.get("tickers")
-    if not isinstance(tickers, list) or sorted(
-            item.get("ticker", "") if isinstance(item, dict) else "" for item in tickers) != sorted([*FUNDS, "TOTAL"]):
+    if not isinstance(tickers, list) or not all(
+            isinstance(item, dict) and isinstance(item.get("ticker"), str) for item in tickers):
         raise ValueError("flow_fund_scope_gap")
+    declared = {item["ticker"] for item in tickers}
+    products = declared - {"TOTAL"}
+    if (len(declared) != len(tickers) or "TOTAL" not in declared
+            or (products != FUND_SYMBOLS and not valid_scope(sorted(products)))):
+        raise ValueError("flow_fund_scope_gap")
+
     def usd(value):
         return float(Decimal(str(value)) * 1000000) if _number(value) else None
     rows = []
@@ -189,6 +210,10 @@ def parse_coinboss_json(text):
         item = daily[day]
         if not isinstance(item, dict):
             raise ValueError("invalid_flow_rows")
+        # Reject a header/identity mismatch. Missing or extra daily products
+        # still degrade only the windows using that observation.
+        if (item.keys() & FUND_SYMBOLS) - products:
+            raise ValueError("flow_fund_scope_gap")
         rows.append({"date": day, "totalNetInflow": usd(item.get("TOTAL")),
                      "perEtfUsd": {k: usd(v) for k, v in item.items() if k != "TOTAL"}})
     return _parsed(rows, order[-1], COINBOSS_VENUE)
