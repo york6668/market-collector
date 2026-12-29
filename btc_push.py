@@ -12559,6 +12559,15 @@ def _apply_delivery_to_state(report_id, commit, receipt):
                  f"sent_to_persist_sec={max(0, time.time()-sent_ts):.3f}")
 
 
+def _log_delivery(result):
+    line = f"delivery report_id={result['report_id']} part={result['part']} status={result['status']}"
+    if "attempt" in result:
+        line += f" attempt={result['attempt']}"
+    if result.get("failure_stage"):
+        line += f" stage={result['failure_stage']}"
+    log_line(line)
+
+
 def pump_pending_deliveries(max_parts=2, report_id=None):
     store = get_delivery_store()
     results = []
@@ -12576,7 +12585,7 @@ def pump_pending_deliveries(max_parts=2, report_id=None):
         if result is None:
             break
         results.append(result)
-        log_line(f"delivery report_id={result['report_id']} part={result['part']} status={result['status']}")
+        _log_delivery(result)
         store.apply_pending(apply_delivery_to_state, asset_id=spec.asset_id)
     return results
 
@@ -12630,7 +12639,7 @@ def pump_common_deliveries(report_id=None):
     store.expire_scheduled("COMMON", common.hour_start(time.time()))
     result = store.deliver_one(tg_send, tg_send_document, asset_id="COMMON", report_id=report_id)
     if result:
-        log_line(f"delivery report_id={result['report_id']} part={result['part']} status={result['status']}")
+        _log_delivery(result)
     store.apply_pending(apply, asset_id="COMMON")
     return result
 

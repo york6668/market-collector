@@ -82,8 +82,8 @@ def _tg_chat_id():
         raise DeliveryFailure("permanent")
     try:
         return int(CHAT_ID_RAW)
-    except (TypeError, ValueError) as exc:
-        raise DeliveryFailure("permanent") from exc
+    except (TypeError, ValueError):
+        raise DeliveryFailure("permanent") from None
 
 
 def _tg_post(method, *, timeout=(5, 25), **kwargs):
@@ -91,28 +91,40 @@ def _tg_post(method, *, timeout=(5, 25), **kwargs):
         response = requests.post(
             f"https://api.telegram.org/bot{BOT_TOKEN}/{method}", timeout=timeout, **kwargs
         )
-    except requests.ConnectTimeout as exc:
-        # Requests 明确的连接超时发生于请求发送前；普通断连/读取超时不作此推断。
-        raise DeliveryFailure("connect_timeout") from exc
-    except requests.RequestException as exc:
-        raise DeliveryFailure("unknown") from exc
+    except requests.ConnectTimeout:
+        raise DeliveryFailure("connect_timeout", stage="connect") from None
+    except requests.ReadTimeout:
+        raise DeliveryFailure("unknown", stage="read_timeout") from None
+    except requests.exceptions.SSLError:
+        raise DeliveryFailure("unknown", stage="tls") from None
+    except requests.ConnectionError:
+        raise DeliveryFailure("unknown", stage="upload_or_connection") from None
+    except requests.RequestException:
+        raise DeliveryFailure("unknown", stage="request") from None
+    status = response.status_code
     try:
         body = response.json()
-    except (ValueError, TypeError) as exc:
-        raise DeliveryFailure("unknown") from exc
+    except (ValueError, TypeError):
+        raise DeliveryFailure("unknown", stage="decode", http_status=status) from None
     if not isinstance(body, dict):
-        raise DeliveryFailure("unknown")
+        raise DeliveryFailure("unknown", stage="envelope", http_status=status)
     if body.get("ok") is False:
-        if body.get("error_code", response.status_code) == 429:
+        code = body.get("error_code", status)
+        if code == 429:
             parameters = body.get("parameters") or {}
             retry_after = parameters.get("retry_after") if isinstance(parameters, dict) else None
-            raise DeliveryFailure("rate_limited", retry_after)
-        raise DeliveryFailure("permanent")
+            raise DeliveryFailure("rate_limited", retry_after, stage="api", http_status=status, api_code=code)
+        raise DeliveryFailure("permanent", stage="api", http_status=status, api_code=code)
     receipt = body.get("result")
-    if (response.status_code != 200 or body.get("ok") is not True
+    if (status != 200 or body.get("ok") is not True
             or not isinstance(receipt, dict) or type(receipt.get("message_id")) is not int
             or receipt["message_id"] <= 0):
-        raise DeliveryFailure("unknown")
+        raise DeliveryFailure("unknown", stage="receipt", http_status=status)
+    expected = (kwargs.get("json") or kwargs.get("data") or {}).get("chat_id")
+    if "chat" in receipt:
+        chat = receipt["chat"]
+        if not isinstance(chat, dict) or type(chat.get("id")) is not int or chat["id"] != expected:
+            raise DeliveryFailure("unknown", stage="chat", http_status=status, message_id=receipt["message_id"])
     return receipt
 
 

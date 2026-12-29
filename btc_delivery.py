@@ -18,9 +18,23 @@ def _json(value):
 
 
 class DeliveryFailure(Exception):
-    def __init__(self, reason, retry_after=None):
+    def __init__(self, reason, retry_after=None, *, stage=None, http_status=None, api_code=None,
+                 message_id=None):
         super().__init__(reason)
         self.reason, self.retry_after = reason, retry_after
+        # A transport exception can contain the bot URL or request data.
+        # Persist only the stage and numeric references, never its text.
+        self.stage = stage if stage in (
+            "connect", "tls", "upload_or_connection", "read_timeout", "request", "decode",
+            "envelope", "api", "receipt", "chat", "reply", "document", "size", "sender"
+        ) else None
+        detail = {"reason": reason, "stage": self.stage}
+        for key, value in (("http_status", http_status), ("api_code", api_code)):
+            if type(value) is int and 100 <= value <= 599:
+                detail[key] = value
+        if type(message_id) is int and message_id > 0:
+            detail["message_id"] = message_id
+        self.detail = _json(detail) if self.stage else reason
 
 
 class ReceiptPersistenceError(RuntimeError):
@@ -327,7 +341,7 @@ class DeliveryStore:
             changed = db.execute(
                 f"UPDATE reports SET {part}_status=?,{part}_retry_at=?,{part}_error=? "
                 f"WHERE report_id=? AND {part}_attempts=? AND {part}_status='sending'",
-                (status, retry_at, reason, claim["report_id"], claim["attempt"])).rowcount
+                (status, retry_at, failure.detail, claim["report_id"], claim["attempt"])).rowcount
         return status if changed else "unchanged"
 
     def _flush_receipts(self, asset_id=None):
@@ -362,6 +376,7 @@ class DeliveryStore:
             claim = self._claim_due(asset_id, report_id)
             if claim is None:
                 return None
+            failure = None
             # 此处没有 SQLite 事务、DB 锁或采集 state 锁。
             try:
                 if claim["part"] == "summary":
@@ -371,18 +386,48 @@ class DeliveryStore:
                     receipt = send_document(claim["document"], reply_to_message_id=parent["message_id"])
                 if (not isinstance(receipt, dict) or type(receipt.get("message_id")) is not int
                         or receipt["message_id"] <= 0):
-                    raise DeliveryFailure("unknown")
-                # 回执中的文本/附件体不复制入 SQLite；保留身份与服务端日期。
-                receipt = {k: receipt[k] for k in ("message_id", "date", "chat") if k in receipt}
+                    raise DeliveryFailure("unknown", stage="receipt")
+                # Keep only observed identifiers and size. Do not infer a
+                # Telegram reply link or file size from the outgoing request.
+                saved = {k: receipt[k] for k in ("message_id", "date", "chat") if k in receipt}
+                if claim["part"] == "document":
+                    reply = receipt.get("reply_to_message")
+                    doc = receipt.get("document")
+                    # The saved parent, document and echoed parent refer to
+                    # one channel. A missing optional echo is not a match.
+                    chats = [parent.get("chat"), receipt.get("chat")]
+                    if isinstance(reply, dict):
+                        chats.append(reply.get("chat"))
+                    ids = [c.get("id") if isinstance(c, dict) else None for c in chats if c is not None]
+                    if any(type(i) is not int for i in ids) or len(set(ids)) > 1:
+                        raise DeliveryFailure("unknown", stage="chat", message_id=receipt["message_id"])
+                    if reply is not None:
+                        linked = reply.get("message_id") if isinstance(reply, dict) else None
+                        if type(linked) is not int or linked != parent["message_id"]:
+                            raise DeliveryFailure("unknown", stage="reply", message_id=receipt["message_id"])
+                        saved["reply_message_id"] = linked
+                    if doc is not None and not isinstance(doc, dict):
+                        raise DeliveryFailure("unknown", stage="document", message_id=receipt["message_id"])
+                    if doc and "file_size" in doc:
+                        size = doc["file_size"]
+                        if type(size) is not int or size != len(claim["document"]):
+                            raise DeliveryFailure("unknown", stage="size", message_id=receipt["message_id"])
+                        saved["file_size"] = size
             except DeliveryFailure as exc:
-                status = self._persist_failure(claim, exc)
+                failure = exc
             except Exception:
-                status = self._persist_failure(claim, DeliveryFailure("unknown"))
+                failure = DeliveryFailure("unknown", stage="sender")
+            # Persist outside the handler so an SQLite error cannot include
+            # the original network exception in the logged traceback.
+            stage = failure.stage if failure else None
+            if failure is not None:
+                status = self._persist_failure(claim, failure)
             else:
-                self.pending_receipts[(claim["report_id"], claim["part"])] = (claim, receipt)
+                self.pending_receipts[(claim["report_id"], claim["part"])] = (claim, saved)
                 self._flush_receipts(asset_id)
                 status = "sent"
-            return {"report_id": claim["report_id"], "part": claim["part"], "status": status}
+            return {"report_id": claim["report_id"], "part": claim["part"], "status": status,
+                    "attempt": claim["attempt"], **({"failure_stage": stage} if stage else {})}
 
     def apply_pending(self, apply_callback, limit=50, *, asset_id=None):
         with self.worker_lock(asset_id):
