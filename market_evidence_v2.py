@@ -11,8 +11,8 @@ from urllib.parse import urlsplit
 
 import btc_evidence as base
 import seller_exhaustion
-from market_history import DAY, HOUR, flow_summary
-from market_observations import derived_values
+from market_history import DAY, HOUR, WINDOW_SUM, flow_summary
+from market_observations import LIQUIDATION_AMOUNTS, derived_values, liquidation_totals
 from market_sources import SPOT, FUTURES, OI, FUNDING, HL, STABLE, VIX, VXN, CFTC, STOCK_WS, BYBIT_WS
 
 SCHEMAS = ("BTC_COLLECTOR_EVIDENCE_V2", "MARKET_COLLECTOR_EVIDENCE_V2")
@@ -42,14 +42,15 @@ def empty_measurement(name, asset, cutoff):
     series, symbol, unit, relation, _ = contract
     item = _record(series, symbol, [], unit, target=asset, relation=relation)
     item["calculated_at_ms"] = cutoff
+    if series in ("spot_1h", "futures_1h", "bybit_liquidation"):
+        item["window_sum"] = WINDOW_SUM
     if series in ("spot_1h", "futures_1h"):
         item.update(flow_summary([], cutoff))
     elif series == "bybit_liquidation":
         end = cutoff // HOUR * HOUR
         item["windows"] = {f"{days}d": {"status": "collecting", "coverage": {
             "start_ms": end-days*DAY, "end_ms": end, "covered_ms": 0, "complete": False,
-            "gaps": [[end-days*DAY, end]]}, "observed": {key: 0 for key in (
-                "long_quantity", "short_quantity", "long_estimated_notional", "short_estimated_notional", "count")}}
+            "gaps": [[end-days*DAY, end]]}, "observed": liquidation_totals([])}
             for days in (1, 7, 14)}
     return item
 
@@ -138,6 +139,44 @@ def _number(value):
     return type(value) in (float, int) and math.isfinite(value)
 
 
+def _ordered_sum(values):
+    # Older collectors used a running total. Never use a tolerance or a
+    # runtime-dependent sum() to decide if an unmarked receipt reproduces.
+    total = 0.0
+    for value in values:
+        total += value
+    return total
+
+
+def _window_methods(item):
+    if 'window_sum' not in item:
+        return (math.fsum, _ordered_sum)
+    return (math.fsum,) if item['window_sum'] == WINDOW_SUM else ()
+
+
+def _flow_matches(item, rows, cutoff):
+    windows, curve = item.get('windows'), item.get('curve')
+    if not isinstance(windows, dict) or not isinstance(curve, list):
+        return False
+    for w in windows.values():
+        if (not isinstance(w, dict) or type(w.get('observed_count')) is not int
+                or type(w.get('expected_count')) is not int
+                or (w.get('net_quote') is not None and not _number(w['net_quote']))):
+            return False
+    if any(not isinstance(c, dict) or not _number(c.get('value')) for c in curve):
+        return False
+    for method in _window_methods(item):
+        expected = flow_summary(rows, cutoff, aggregate=method)
+        if windows == expected['windows'] and curve == expected['curve']:
+            return True
+    return False
+
+
+def _amounts_valid(row):
+    return (isinstance(row, dict) and type(row.get("count")) is int and row["count"] >= 0
+            and all(_number(row.get(k)) and row[k] >= 0 for k in LIQUIDATION_AMOUNTS))
+
+
 def _problems(name, item, asset, cutoff):
     if name == seller_exhaustion.NAME and asset == "BTC":
         return seller_exhaustion.problems(item, cutoff)
@@ -190,10 +229,9 @@ def _problems(name, item, asset, cutoff):
             if stamps != sorted(set(stamps)) or any(r['close_time'] != r['open_time']+HOUR-1 or
                 not 0 <= r['taker_buy_quote'] <= r['quote_volume'] for r in rows):
                 problems.append('invalid_flow_rows')
-            expected = flow_summary(rows, cutoff)
-            if item.get('windows') != expected['windows'] or item.get('curve') != expected['curve']:
+            if not _flow_matches(item, rows, cutoff):
                 problems.append('flow_calculation_mismatch')
-        except (KeyError, TypeError, ValueError):
+        except (KeyError, TypeError, ValueError, OverflowError):
             problems.append('invalid_flow_rows')
     if contract[0] in ('stock_1h','stock_5m','spot_1h','futures_1h'):
         for row in rows:
@@ -211,6 +249,8 @@ def _problems(name, item, asset, cutoff):
         problems.append('collecting')
     if contract[0] == 'bybit_liquidation':
         end = cutoff // HOUR * HOUR
+        # One method must reproduce the complete set of observed windows.
+        methods = _window_methods(item)
         for days in (1,7,14):
             window = (item.get('windows') or {}).get(f'{days}d') or {}
             coverage = window.get('coverage') or {}
@@ -234,9 +274,16 @@ def _problems(name, item, asset, cutoff):
             if window.get('status') != expected_status:
                 problems.append('invalid_coverage')
             selected = [r for r in rows if end-days*DAY <= r['observed_ms'] < end]
-            for key in ('long_quantity','short_quantity','long_estimated_notional','short_estimated_notional','count'):
-                if any(not _number(r.get(key)) or r[key] < 0 for r in selected) or (window.get('observed') or {}).get(key) != sum(r.get(key,0) for r in selected):
-                    problems.append('invalid_liquidation_total')
+            observed = window.get('observed')
+            if not _amounts_valid(observed) or not all(_amounts_valid(r) for r in selected):
+                methods = ()
+            else:
+                try:
+                    methods = tuple(m for m in methods if observed == liquidation_totals(selected, aggregate=m))
+                except OverflowError:
+                    methods = ()
+        if not methods:
+            problems.append('invalid_liquidation_total')
     if rows:
         age_limit = {'stablecoin_supply':2*DAY, 'volatility':5*DAY, 'cftc':12*DAY,
                      'regular_funding':12*HOUR, 'stock_price':60000}.get(contract[0],2*HOUR)
@@ -381,6 +428,7 @@ def project_measurement(name, item, asset, cutoff, problems=None):
     if not invalid:
         if contract[0] in ('spot_1h','futures_1h'):
             dataset.update(flow_summary(rows,end))
+            dataset['window_sum'] = WINDOW_SUM
         elif contract[0] in ('stablecoin_supply','hl_context','derivative_oi','volatility','cftc','regular_funding','hl_funding'):
             dataset['values']=derived_values(contract[0],rows,end)
             if contract[0] == 'regular_funding':
@@ -389,14 +437,15 @@ def project_measurement(name, item, asset, cutoff, problems=None):
                 dataset['time_basis']='retrieved_at_source_timestamp_missing'
         elif contract[0] == 'bybit_liquidation':
             dataset['windows']={}
+            dataset['window_sum'] = WINDOW_SUM
+            closed = end // HOUR * HOUR
             for days in (1,7,14):
                 window=item['windows'][f'{days}d']
                 dataset['windows'][f'{days}d']={
                     'status':window['status'],
                     'coverage':{k:copy.deepcopy(window['coverage'][k]) for k in
                                 ('start_ms','end_ms','covered_ms','complete','gaps')},
-                    'observed':{k:window['observed'][k] for k in ('long_quantity','short_quantity',
-                                'long_estimated_notional','short_estimated_notional','count')}}
+                    'observed':liquidation_totals([r for r in rows if closed-days*DAY <= r['observed_ms'] < closed])}
             dataset['notional_basis']='bankruptcy_price_estimate'
     result['datasets'][name] = dataset
     return result

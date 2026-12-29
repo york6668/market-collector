@@ -6,6 +6,7 @@ the bot's operational cache; this database is not pruned with that cache.
 """
 import hashlib
 import json
+import math
 import os
 import sqlite3
 import time
@@ -14,6 +15,7 @@ from pathlib import Path
 
 HOUR = 3600000
 DAY = 24 * HOUR
+WINDOW_SUM = "FSUM_V1"
 
 
 def canonical(value):
@@ -187,7 +189,7 @@ def read_meta(key, *, path=None, default=None):
         return store.get_meta(key, default)
 
 
-def flow_summary(rows, end_ms):
+def flow_summary(rows, end_ms, *, aggregate=math.fsum):
     """Each amount is a fixed-time sum; a missing hour invalidates that window."""
     rows = sorted((r for r in rows if r["close_time"] < end_ms), key=lambda r: r["open_time"])
     end = end_ms // HOUR * HOUR
@@ -198,7 +200,7 @@ def flow_summary(rows, end_ms):
         complete = [r["open_time"] for r in selected] == expected
         valid = complete and all(0 <= r["taker_buy_quote"] <= r["quote_volume"] for r in selected)
         windows[str(days) + "d"] = {"status": "ok" if valid else "partial" if selected else "collecting",
-            "net_quote": sum(2 * r["taker_buy_quote"] - r["quote_volume"] for r in selected) if valid else None,
+            "net_quote": aggregate(2 * r["taker_buy_quote"] - r["quote_volume"] for r in selected) if valid else None,
             "observed_count": len(selected), "expected_count": len(expected)}
     curve, total, segment_start, previous = [], 0.0, None, None
     for row in rows:

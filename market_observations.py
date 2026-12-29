@@ -1,4 +1,5 @@
 """Read-only long-window measurements. These never change trading rules."""
+import math
 import os
 import time
 from contextlib import closing
@@ -6,10 +7,17 @@ from datetime import datetime, timezone
 
 import seller_exhaustion
 
-from market_history import DAY, HOUR, HistoryStore, flow_summary, history_path
+from market_history import DAY, HOUR, WINDOW_SUM, HistoryStore, flow_summary, history_path
 from market_sources import BYBIT_WS, provenance
 
 WINDOWS = (1, 7, 14)
+LIQUIDATION_AMOUNTS = ("long_quantity", "short_quantity", "long_estimated_notional", "short_estimated_notional")
+
+
+def liquidation_totals(rows, *, aggregate=math.fsum):
+    """Accumulate amounts using the shared window convention. Counts stay integers."""
+    return {**{key: aggregate(r[key] for r in rows) for key in LIQUIDATION_AMOUNTS},
+            "count": sum(r["count"] for r in rows)}
 
 
 def _record(series, symbol, rows, unit, *, target, relation="direct", max_age_ms=2 * HOUR):
@@ -44,7 +52,7 @@ def derived_values(series, rows, now_ms):
             selected = [r for r in rows if now_ms-days*DAY < r['observed_ms'] <= now_ms]
             complete = (len({r['observed_ms']//HOUR for r in selected}) == days*24
                         if series == 'hl_funding' else bool(rows) and rows[0]['observed_ms'] <= now_ms-days*DAY)
-            values[f'observed_sum_{days}d'] = sum(r['rate'] for r in selected) if complete else None
+            values[f'observed_sum_{days}d'] = math.fsum(r['rate'] for r in selected) if complete else None
         return values
     if series == 'volatility':
         return {'latest':rows[-1]['value'] if rows else None,
@@ -78,6 +86,7 @@ def collect(asset, path=None, now_ms=None):
             item = _record(series, instrument, rows, "USDT", target=asset,
                            relation=relation if series == 'futures_1h' else 'direct')
             item.update(flow_summary(rows, now_ms))
+            item["window_sum"] = WINDOW_SUM
             if any(w["status"] != "ok" for w in item["windows"].values()):
                 item["status"] = "partial" if rows else "collecting"
             result[name] = item
@@ -124,12 +133,12 @@ def collect(asset, path=None, now_ms=None):
                 row['last_event_retrieved_ms'] = max(row['last_event_retrieved_ms'], event['retrieved_at_ms'])
             item = _record("bybit_liquidation", "BTCUSDT", [bins[k] for k in sorted(bins) if k < end],
                            "USDT", target=asset)
+            item["window_sum"] = WINDOW_SUM
             item["windows"] = {}
             for days in WINDOWS:
                 cover = store.coverage("bybit_liquidation", "BTCUSDT", end-days*DAY, end)
                 selected = [r for r in item["rows"] if end-days*DAY <= r["observed_ms"] < end]
-                values = {key: sum(r[key] for r in selected) for key in
-                          ("long_quantity", "short_quantity", "long_estimated_notional", "short_estimated_notional", "count")}
+                values = liquidation_totals(selected)
                 item["windows"][f"{days}d"] = {"coverage": cover, "observed": values,
                     "status": "ok" if cover['complete'] else "partial" if cover['covered_ms'] else "collecting"}
             item["status"] = item["windows"]["1d"]["status"]
