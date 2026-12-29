@@ -46,7 +46,7 @@ ARKB 和 TBIT 指向同一只基金。持仓范围按每次原始快照保存。
 
 ETF 采集记录的 `flow_1d_source=current|history` 指明日流量实际取值接口，真实零仍属于 current；`current_retrieved_at` 与 `history_retrieved_at` 分别记录响应完成时间。证据 `field_sources.flow_1d_usd` 和该字段的 source_dates 跟随实际来源，历史回退值还须等于历史末样本。旧记录缺少此标记时保持来源未知并产生 `daily_flow_source_unknown`，不得根据数值或日期猜测来源。
 
-`market_current` 保存当前报价，`market_cap` 保存市值，`fear_greed` 保存 Alternative.me 时间戳及历史，均与上一完整小时数据分开。CoinGecko 旧适配器未保留源时间，因此市值源时间为 null 并降级；不得使用 `current_quote_at_ms` 代替。宏观、ETF、稳定币与 Funding 原始序列统一放在采集 record 的 `value.history`，便于状态历史定点瘦身。
+`market_current` 保存当前报价，`market_cap` 保存市值，`fear_greed` 保存 Alternative.me 时间戳及历史，均与上一完整小时数据分开。CoinGecko 的市值使用[同次市场数据的更新时间](https://docs.coingecko.com/reference/coins-id)（market_data.last_updated）。市值缓存保留原始更新时间和抓取时间，不能沿用缓存中的价格。仅在报价本身来自同一次 CoinGecko 响应时才共用该时点。币安报价以本次接口时间为准。源时间缺失、时区不明、格式异常或晚于接收时仍为空并降级，不借用币种页面、报告或缓存命中时间，也不回填旧附件。宏观、ETF、稳定币与 Funding 原始序列统一放在采集 record 的 `value.history`，便于状态历史定点瘦身。
 
 当前 Hyperliquid 分钟样本保留 75 小时，primary 重建更早的 OI 无完整覆盖时，240H 证据会降级；不补造历史，也不改变当前 shadow 配置或阈值。旧宏观缓存 revision 9 不具备新 provenance，revision 10 的拍卖 raw history 混有计划/合同日期；revision 11 要求下一次正常采集刷新，不手动修改正式状态。
 

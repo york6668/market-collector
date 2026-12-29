@@ -858,17 +858,19 @@ def get_display_market():
         except Exception:
             log_exception("binance market skipped; fallback to coingecko")
             quote = None
-    cached = public_io.cache_get("coingecko_market_cap", 3600) if quote else None
+    cap_key = ("coingecko_market_cap", "market_data.last_updated")
+    cached = public_io.cache_get(cap_key, 3600) if quote else None
     cg_price = cg_mcap = cg_chg24 = cg_vol24 = None
-    retrieved_at = None
+    retrieved_at = cg_as_of = None
     if cached is not None:
-        cg_mcap, retrieved_at = cached["value"], cached["retrieved_at"]
+        cg_mcap, cg_as_of = cached["value"]
+        retrieved_at = cached["retrieved_at"]
     else:
         try:
-            cg_price, cg_mcap, cg_chg24, cg_vol24 = get_btc_market()
-            retrieved_at = time.time()
+            cg_price, cg_mcap, cg_chg24, cg_vol24, *clock = get_btc_market()
+            retrieved_at, cg_as_of = clock or (time.time(), None)
             if cg_mcap is not None:
-                public_io.cache_put("coingecko_market_cap", cg_mcap, now=retrieved_at)
+                public_io.cache_put(cap_key, (cg_mcap, cg_as_of), now=retrieved_at)
         except Exception:
             log_exception("coingecko market skipped")
     endpoint = "https://api.coingecko.com/api/v3/coins/bitcoin"
@@ -876,14 +878,14 @@ def get_display_market():
         if finite_metric(cg_price, 0) is None:
             raise RuntimeError("market_data_unavailable")
         quote = {"price": cg_price, "chg24": cg_chg24, "vol24": cg_vol24,
-                 "quote_source_as_of_ms": None, "quote_retrieved_at": retrieved_at,
+                 "quote_source_as_of_ms": cg_as_of, "quote_retrieved_at": retrieved_at,
                  "quote_endpoint_url": endpoint}
         source = "CoinGecko"
     else:
         source = "Binance Spot 24hr"
     return {**quote, "source": source, "mcap": cg_mcap,
             "mcap_source": "CoinGecko" if cg_mcap is not None else "N/A",
-            "mcap_source_as_of_ms": None, "mcap_retrieved_at": retrieved_at,
+            "mcap_source_as_of_ms": cg_as_of if cg_mcap is not None else None, "mcap_retrieved_at": retrieved_at,
             "mcap_endpoint_url": endpoint, "mcap_cache_used": cached is not None,
             "mcap_cache_age_sec": cached["age_sec"] if cached else 0}
 

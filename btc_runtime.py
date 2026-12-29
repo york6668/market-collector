@@ -149,15 +149,34 @@ def _finite_number(value):
         return None
 
 
+def _market_updated_ms(value, received_at):
+    """Use the update of this market_data object, never the coin page clock."""
+    if not isinstance(value, str) or not re.fullmatch(
+            r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:[0-5]\d)", value):
+        return None
+    try:
+        parsed = datetime.strptime(value, "%Y-%m-%dT%H:%M:%S" + (".%f" if "." in value else "") + "%z")
+        if not 0 < parsed.timestamp() <= received_at:
+            return None
+        return (parsed - datetime(1970, 1, 1, tzinfo=timezone.utc)) // timedelta(milliseconds=1)
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
 def get_btc_market():
     response = public_io.get(COINGECKO_BTC_URL, timeout=(3, 20))
     response.raise_for_status()
-    market_data = (response.json() or {}).get("market_data") or {}
+    received_at = time.time()
+    coin = response.json() or {}
+    if coin.get("id") != "bitcoin" or coin.get("symbol") != "btc":
+        raise ValueError("unexpected_coingecko_asset")
+    market_data = coin.get("market_data") or {}
+    updated = _market_updated_ms(market_data.get("last_updated"), received_at)
     price = _finite_number((market_data.get("current_price") or {}).get("usd"))
     market_cap = _finite_number((market_data.get("market_cap") or {}).get("usd"))
     change_24h = _finite_number(market_data.get("price_change_percentage_24h"))
     volume_24h = _finite_number((market_data.get("total_volume") or {}).get("usd"))
-    return price, market_cap, change_24h, volume_24h
+    return price, market_cap, change_24h, volume_24h, received_at, updated
 
 
 def get_btc_oi():
